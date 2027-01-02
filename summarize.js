@@ -79,6 +79,11 @@ import {
 import {
     updateSceneState,
 } from './scene-state.js';
+import {
+    contextFilter,
+    endOfAudience,
+    sameAudience,
+} from './witness.js';
 
 // `template`, `systemPrompt` and `variables` let other memory records (the
 // current-state block) reuse the same connection, retry and toggle handling.
@@ -212,7 +217,7 @@ async function summarizeOneBatch(visibleTurns) {
     const run = beginSummarization();
     if (!run) return false;
     try {
-        const saved = await summarizeOneBatchFromTurns(visibleTurns, run);
+        const saved = await summarizeBatch(visibleTurns, run);
         // A failed state update never undoes the saved batch.
         if (saved && runIsCurrent(run)) await updateSceneState(run);
         return saved;
@@ -225,6 +230,18 @@ async function summarizeOneBatch(visibleTurns) {
     finally { finishSummarization(run); updateInjection(); updateUI(); }
 }
 
+// One batch of replies. It becomes more than one snippet when somebody enters or leaves in between.
+async function summarizeBatch(visibleTurns, run) {
+    const { store } = run.target;
+    const turns = visibleTurns.filter(turn => turn.index > store.summarizedUpTo).slice(0, getSettings().turnsPerSummary);
+    let saved = false;
+    while (turns.length && store.summarizedUpTo < turns.at(-1).index) {
+        if (!await summarizeOneBatchFromTurns(turns, run)) return saved;
+        saved = true;
+    }
+    return saved;
+}
+
 async function summarizeOneBatchFromTurns(visibleTurns, run = state.activeRun) {
     if (!runIsCurrent(run)) return false;
     const { chat, store } = run.target;
@@ -233,13 +250,13 @@ async function summarizeOneBatchFromTurns(visibleTurns, run = state.activeRun) {
     if (!batch.length) return false;
     // Include the player lead-in and all interleaved messages, including message 0.
     const passageStart = Math.max(0, store.summarizedUpTo + 1);
-    const endIdx = batch.at(-1).index;
+    const endIdx = endOfAudience(passageStart, batch.at(-1).index, i => Boolean(buildPassageFromRange(chat, i, i)));
     const storyTxt = buildPassageFromRange(chat, passageStart, endIdx);
     if (!storyTxt.trim()) return false;
     const transaction = captureTransaction(run.target, endIdx);
     const range = [passageStart, endIdx];
     const started = performance.now();
-    let result = await callSummarizer(storyTxt, buildFullContext(0));
+    let result = await callSummarizer(storyTxt, buildFullContext(0, range));
     if (!result || !runIsCurrent(run) || !transactionIsCurrent(transaction)) return false;
     // Only the user's protected names: a heuristic over raw prose flags contractions,
     // nicknames and labels, and would retry nearly every batch.
@@ -248,7 +265,7 @@ async function summarizeOneBatchFromTurns(visibleTurns, run = state.activeRun) {
         const missing = checkNameRetention([storyTxt], result, { protectedNames: keep }).missingProtected;
         if (missing.length) {
             log(`Batch summary dropped protected names: ${missing.join(', ')}. Retrying once.`);
-            const retry = await callSummarizer(storyTxt, buildFullContext(0), {
+            const retry = await callSummarizer(storyTxt, buildFullContext(0, range), {
                 extraInstructions: `The passage names the following, and your bullets must mention every one of them: ${missing.join(', ')}.`,
             });
             if (!runIsCurrent(run) || !transactionIsCurrent(transaction)) return false;
@@ -316,7 +333,7 @@ async function runCatchup(visibleTurns, drain = false) {
             const turns = unsummarizedTurns(run.target.chat, run.target.store);
             const remaining = pending(turns);
             if (remaining <= 0) break;
-            if (!await summarizeOneBatchFromTurns(turns.slice(0, remaining), run)) break;
+            if (!await summarizeBatch(turns.slice(0, remaining), run)) break;
             completed++;
             run.backlog.completed = completed;
             $(toast).find('.toast-message').text(`Processing backlog: ${completed} / ${total} — click × to stop`);
@@ -424,6 +441,10 @@ async function maybePromoteLayer(layerIndex, run = state.activeRun) {
     // contiguous. Pinned snippets (and a run of one) move up verbatim.
     let runLength = 0;
     while (runLength < Math.min(s.snippetsPerPromotion, layer.length) && !layer[runLength].pinned) runLength++;
+    // Merge what the same people heard. If the first one stands alone, merge anyway when the parts stay in the archive:
+    // whoever may not read the merged text gets the parts that they heard, see readableParts().
+    const together = sameAudience(layer.slice(0, runLength));
+    if (together > 1 || !s.archivePromotedSnippets) runLength = together;
     if (!destLayer.length || runLength <= 1) {
         const seed = layer.shift();
         destLayer.push({ ...seed, promoted: true, seedFromLayer: layerIndex });
@@ -435,7 +456,10 @@ async function maybePromoteLayer(layerIndex, run = state.activeRun) {
         const transaction = captureTransaction(run.target, store.summarizedUpTo);
         const inputs = toMerge.map(snippetText);
         const passage = inputs.join('\n');
-        const context = buildFullContext(layerIndex + 1);
+        const ranges = toMerge.map(sn => sn.turnRange).filter(Boolean);
+        const range = ranges.length === toMerge.length
+            ? [Math.min(...ranges.map(r => r[0])), Math.max(...ranges.map(r => r[1]))] : null;
+        const context = buildFullContext(layerIndex + 1, range);
         let text = await callSummarizer(passage, context, { promotion: true });
         if (!text || !runIsCurrent(run) || !transactionIsCurrent(transaction)) return;
         // Deterministic quality gate: deep layers tend to squeeze names out.
@@ -454,7 +478,6 @@ async function maybePromoteLayer(layerIndex, run = state.activeRun) {
                 if (retryCheck.missing.length <= check.missing.length) { text = retry; check = retryCheck; }
             }
         }
-        const ranges = toMerge.map(sn => sn.turnRange).filter(Boolean);
         layer.splice(0, toMerge.length);
         const id = newSnippetId();
         if (s.archivePromotedSnippets) {
@@ -464,7 +487,7 @@ async function maybePromoteLayer(layerIndex, run = state.activeRun) {
         }
         destLayer.push({ id, text, fromLayer: layerIndex, mergedCount: toMerge.length, timestamp: Date.now(),
             ...(s.archivePromotedSnippets ? { childIds: toMerge.map(child => child.id) } : {}),
-            ...(ranges.length === toMerge.length ? { turnRange: [Math.min(...ranges.map(r => r[0])), Math.max(...ranges.map(r => r[1]))] } : {}),
+            ...(range ? { turnRange: range } : {}),
             ...(check && !check.ok ? { lossy: true, missingNames: check.missing } : {}),
         });
         invalidateContextCache(store);
@@ -499,6 +522,7 @@ async function regenerateSnippets(snippets) {
             const passage = buildPassageFromRange(target.chat, start, end);
             if (!passage.trim()) { toastr.warning('Source messages are empty or hidden. Original summaries kept.', 'Summaryception'); return false; }
             const prior = target.store.layers.flat().filter(item => validRange(item) && item.turnRange[1] < start)
+                .filter(contextFilter(sn.turnRange))
                 .sort((a, b) => a.turnRange[0] - b.turnRange[0])
                 .map((item, order) => ({ text: replacements.get(item) || item.text, order }));
             // Prefer recent earlier context, then render it chronologically.

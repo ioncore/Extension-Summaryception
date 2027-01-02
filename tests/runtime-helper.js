@@ -12,7 +12,7 @@ export function runtime(settings = {}, includeInit = false, vectorBridge = undef
     const requests = [], hides = [], messages = [];
     let respond = async () => 'Summary.';
     const events = new Map();
-    const eventTypes = Object.fromEntries(['GENERATE_AFTER_DATA', 'MESSAGE_SENT', 'MESSAGE_RECEIVED', 'CHAT_CHANGED', 'GENERATION_STARTED', 'APP_READY', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_DELETED', 'CHARACTER_MESSAGE_RENDERED'].map(name => [name, name]));
+    const eventTypes = Object.fromEntries(['GENERATE_AFTER_DATA', 'MESSAGE_SENT', 'MESSAGE_RECEIVED', 'CHAT_CHANGED', 'GENERATION_STARTED', 'APP_READY', 'MESSAGE_EDITED', 'MESSAGE_UPDATED', 'MESSAGE_SWIPED', 'MESSAGE_SWIPE_DELETED', 'MESSAGE_DELETED', 'CHARACTER_MESSAGE_RENDERED', 'WORLDINFO_ENTRIES_LOADED'].map(name => [name, name]));
     let ctx = {
         chat: [], chatMetadata: {}, extensionSettings: {}, characterId: 0,
         characters: [{ name: 'Mara', avatar: 'mara.png' }, { name: 'Ivo', avatar: 'ivo.png' }],
@@ -41,6 +41,7 @@ export function runtime(settings = {}, includeInit = false, vectorBridge = undef
         structuredClone, setTimeout, clearTimeout, console: { log() {}, warn() {}, error() {} },
         confirm: () => true, prompt: () => 'Test profile', toastr: toaster,
         VectHareSummaryIndex: vectorBridge,
+        harbingerWitness: undefined,
         SillyTavern: { getContext: () => ctx },
         sendSummarizerRequest: async (...args) => { requests.push(args); return respond(...args); },
         fetchOllamaModels: async () => [], testOpenAIConnection: async () => ({ success: true }),
@@ -49,13 +50,13 @@ export function runtime(settings = {}, includeInit = false, vectorBridge = undef
     };
     // The extension is split into ES modules. Evaluate them as one script (in
     // dependency order, imports/exports removed) so tests can reach internals.
-    const modules = ['constants', 'state', 'settings', 'util', 'store', 'ghosting', 'passages', 'run', 'prompt-toggles', 'summarize', 'scene-state', 'semantic-recall', 'facts', 'sqlite-memory', 'auto-memory', 'injection', 'events', 'facts-ui', 'notebook', 'memory-db-ui', 'settings-ui', 'connection-ui', 'index'];
+    const modules = ['constants', 'state', 'settings', 'util', 'store', 'witness', 'ghosting', 'passages', 'run', 'prompt-toggles', 'summarize', 'scene-state', 'semantic-recall', 'facts', 'sqlite-memory', 'auto-memory', 'injection', 'events', 'facts-ui', 'notebook', 'memory-db-ui', 'settings-ui', 'connection-ui', 'index'];
     let code = modules.map(name => readFileSync(new URL(`../${name}.js`, import.meta.url), 'utf8')
         .replace(/import\s*\{[\s\S]*?\}\s*from\s*['"][^'"]+['"];\s*/g, '')
         .replace(/^export\s*\{[\s\S]*?\};\s*$/m, '')).join('\n');
     code = includeInit ? code.replace('(async function init()', 'globalThis.initPromise = (async function init()') : code.split('(async function init()')[0];
     vm.createContext(globals);
-    vm.runInContext(code + '\nglobalThis.api = { recallSummaries, showMemoryDatabaseModal, getSettings, getChatStore, getAllMemoryStores, getCharacterMemoryKey, getAssistantTurns, normalizeChatStore, maybeSummarizeTurns, summarizeOneBatch, runCatchup, maybePromoteLayer, beginSummarization, finishSummarization, abortSummarization, buildFullContext, assembleSummaryBlock, updateInjection, onGenerationStarted, onSourceMessageChanged, onMessageReceived, reconcileMemorySources, repairIfBranched, activateCharacterMemoryStore, validateMemoryImport, clearActiveMemory, bindUIEvents, initConnectionUI, updateUI, cleanSummarizerOutput, captureMemoryTarget, targetIsCurrent, onChatChanged, invalidateContextCache, regenerateSnippets, refreshSceneState, editSceneState, sceneStateInput, getMemoryAssemblyOptions, truncateMemoryStore, updateInjectionDebugOverlay, testCurrentConnectionHandler, isMemoryRunning: () => state.isSummarizing };', globals);
+    vm.runInContext(code + '\nglobalThis.api = { recallSummaries, showMemoryDatabaseModal, getSettings, getChatStore, getAllMemoryStores, getCharacterMemoryKey, getAssistantTurns, normalizeChatStore, maybeSummarizeTurns, summarizeOneBatch, runCatchup, maybePromoteLayer, beginSummarization, finishSummarization, abortSummarization, buildFullContext, assembleSummaryBlock, updateInjection, chooseForSpeaker, recordHashes: (from, to) => SillyTavern.getContext().chat.slice(from, to + 1).map(messageSignature), onGenerationStarted, onSourceMessageChanged, onMessageReceived, reconcileMemorySources, repairIfBranched, activateCharacterMemoryStore, validateMemoryImport, clearActiveMemory, bindUIEvents, initConnectionUI, updateUI, cleanSummarizerOutput, captureMemoryTarget, targetIsCurrent, onChatChanged, invalidateContextCache, regenerateSnippets, refreshSceneState, editSceneState, sceneStateInput, getMemoryAssemblyOptions, truncateMemoryStore, updateInjectionDebugOverlay, testCurrentConnectionHandler, isMemoryRunning: () => state.isSummarizing };', globals);
     const api = globals.api;
     Object.assign(api.getSettings(), { separateMemoryByCharacterCard: false, verbatimTurns: 2, turnsPerSummary: 3, connectionSource: 'completion', ...settings });
     const click = async (id, event = 'click') => {
@@ -66,6 +67,6 @@ export function runtime(settings = {}, includeInit = false, vectorBridge = undef
     const addTurns = (count, start = 0) => {
         for (let i = start; i < start + count; i++) ctx.chat.push({ is_user: true, name: 'Alex', mes: `Player action ${i}` }, { is_user: false, name: 'Mara', mes: `Reply ${i}` });
     };
-    return { setFetch: fn => { globals.fetch = fn; }, api, $, dom, ctx, requests, hides, messages, click, addTurns, events, ready: globals.initPromise,
+    return { witness: value => { globals.harbingerWitness = value; }, setFetch: fn => { globals.fetch = fn; }, api, $, dom, ctx, requests, hides, messages, click, addTurns, events, ready: globals.initPromise,
         respond: fn => { respond = fn; }, switchContext: value => { ctx = value; } };
 }

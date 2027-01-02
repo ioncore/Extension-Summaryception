@@ -19,6 +19,9 @@ import {
     getChatStore,
     snippetText,
 } from './store.js';
+import {
+    contextFilter,
+} from './witness.js';
 
 function debugVisibleTurns(chat, store) {
     trace('=== DEBUG VISIBLE TURNS ===');
@@ -99,6 +102,7 @@ function buildPassageFromRange(chat, startIdx, endIdx, includeMessageIndices = f
  * of what's already been captured so it can avoid redundancy.
  *
  * @param {number} downToLayer - Include this layer and all layers above it
+ * @param {?number[]} range - The messages that are being summarized, see contextFilter()
  * @returns {string} - Combined context string, or '(none yet)'
  */
 function getContextBudgetCharacters() {
@@ -123,10 +127,11 @@ function fitContextParts(parts, budget) {
     return accepted;
 }
 
-function buildFullContext(downToLayer = 0) {
+function buildFullContext(downToLayer = 0, range = null) {
     const store = getChatStore();
     const budget = getContextBudgetCharacters();
-    const cacheKey = `${downToLayer}:${budget}`;
+    const allowed = contextFilter(range);
+    const cacheKey = `${downToLayer}:${budget}:${store.layers.map(layer => (layer || []).map(sn => Number(allowed(sn))).join('')).join('/')}`;
     const cached = assembledContextCache.get(store);
     if (cached?.has(cacheKey)) return cached.get(cacheKey);
 
@@ -140,7 +145,7 @@ function buildFullContext(downToLayer = 0) {
     for (let i = deepest; i >= downToLayer; i--) {
         for (const sn of store.layers[i] || []) {
             const text = snippetText(sn).trim();
-            if (text) candidates.push({ text, order: candidates.length, pinned: Boolean(sn.pinned), canonical: i === deepest });
+            if (text && allowed(sn)) candidates.push({ text, order: candidates.length, pinned: Boolean(sn.pinned), canonical: i === deepest });
         }
     }
     const measure = list => list.reduce((sum, item) => sum + item.text.length + 1, -1);

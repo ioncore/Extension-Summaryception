@@ -44,6 +44,7 @@ import {
     updateInjectionInspector,
 } from './settings-ui.js';
 import {
+    currentSceneState,
     sceneStateInjectionText,
 } from './scene-state.js';
 import {
@@ -51,14 +52,31 @@ import {
     captureTransaction,
     transactionIsCurrent,
 } from './run.js';
+import {
+    currentReply,
+    readableParts,
+} from './witness.js';
+
+// The reply that the registered block was chosen for, see witness.js.
+let chosenFor = null;
 
 function getMemoryAssemblyOptions() {
     const s = getSettings();
     const store = getChatStore();
+    const reply = currentReply();
     const snippets = [];
-    for (let i = store.layers.length - 1; i >= 0; i--) snippets.push(...(store.layers[i] || []));
     const deepest = store.layers.findLastIndex(layer => layer?.length);
-    const canonicalCount = deepest >= 0 ? store.layers[deepest].length : 0;
+    let canonicalCount = 0;
+    let cut = 0;
+    for (let i = deepest; i >= 0; i--) {
+        for (const sn of store.layers[i] || []) {
+            const parts = readableParts(sn, store.archive, reply);
+            if (parts[0] !== sn) cut++;
+            snippets.push(...parts);
+        }
+        if (i === deepest) canonicalCount = snippets.length;
+    }
+    reply?.summaryCut?.(cut);
     // Keep previews local. Older ST tokenizers can make synchronous HTTP
     // requests for each candidate. Measure the assembled block on generation.
     const { chat, maxContext } = SillyTavern.getContext();
@@ -66,7 +84,8 @@ function getMemoryAssemblyOptions() {
     const narrative = snippets.map((sn, order) => ({
         id: sn.id, text: snippetText(sn), order, pinned: Boolean(sn.pinned), canonical: order < canonicalCount,
     }));
-    const facts = factEntries(store, chat);
+    // A record without a range was written by the user, like the notes below, and is for everybody.
+    const facts = factEntries(store, chat).filter(item => !reply || !item.range || reply.sawAll(...item.range));
     const query = (s.keywordRecall || s.compactRP)
         ? chat?.findLast(msg => msg.is_user && !msg.is_system && !msg.is_hidden)?.mes : '';
     if (query) rankKeywordMatches(narrative, query);
@@ -78,7 +97,8 @@ function getMemoryAssemblyOptions() {
         text: `<reference_notes>\n${notes}\n</reference_notes>`, order: -1, notebook: true,
     });
     // The current-state block goes first and is chosen before any snippet.
-    const stateText = sceneStateInjectionText(store, meter);
+    // It is rewritten from its last version, so it can hold something from any message before it.
+    const stateText = !reply || reply.sawAll(0, currentSceneState(store)?.through ?? -1) ? sceneStateInjectionText(store, meter) : '';
     if (stateText) narrative.unshift({ text: stateText, order: -2, pinned: true, state: true });
     return {
         narrative, compact: Boolean(s.compactRP), activeFactCount: facts.length,
@@ -116,6 +136,12 @@ async function measureInjection() {
         || configuration !== injectionConfigurationKey() || key !== JSON.stringify(getMemoryAssemblyOptions())) return;
     injectionReports.set(target.store, { key, report });
     setSummaryceptionExtensionPrompt(report.text, report);
+}
+
+// SillyTavern emits WORLDINFO_ENTRIES_LOADED when all extensions have seen the chat, and before it collects the prompts.
+// Only then is it settled who speaks and what they heard. During a reply, every later update is chosen for it too.
+async function chooseForSpeaker() {
+    if (currentReply() !== chosenFor) await measureInjection();
 }
 
 function getInjectionPositionValue(position) {
@@ -250,6 +276,7 @@ function updateInjection() {
         }
         const s = getSettings();
 
+        chosenFor = currentReply();
         refreshSemanticRecall();
         if (!s.enabled) {
             const info = setSummaryceptionExtensionPrompt('');
@@ -273,6 +300,7 @@ function updateInjection() {
 export {
     assembleSummaryBlock,
     checkAssembledPrompt,
+    chooseForSpeaker,
     getInjectionDepthValue,
     measureInjection,
     setSummaryceptionExtensionPrompt,

@@ -310,6 +310,10 @@ Fact tracking has been removed: no fact extraction, catch-up calls, snapshot inj
 
 Edits, swipes, deletions, and branches invalidate affected summaries across every bank. Original messages remain available for rebuilding. Budget selection retains whole snippets, counts injection wrappers, and leaves omitted snippets in storage. Generation uses SillyTavern's available tokenizer; previews may use a labeled four-characters-per-token estimate.
 
+### Group chats in which not everybody hears everything
+
+Another extension can tell Summaryception who heard which message (`globalThis.harbingerWitness`, see `witness.js`). Then the block for a reply holds only snippets that the speaker heard from the first to the last message. A snippet ends when somebody enters or leaves, the summarizer gets no earlier snippet that a reader of the new one has missed, and a merge prefers snippets with the same listeners. Whoever may not read a merged snippet gets its archived parts instead, so keep **Keep merged snippets in an archive** on. Notes that you write yourself are for everybody. Without such an extension nothing changes.
+
 ### Cancellation and Regeneration
 
 **Cancel Backlog** appears beside a progress bar while processing and in the progress toast. **Stop** also cancels batches, retries, promotions, and regeneration. Already committed batches finish saving their message visibility; later batches do not start. Use **Summarize Now** to resume from the saved cutoff. **Cancel** in the initial backlog dialog closes it without skipping or summarizing history.

@@ -51,6 +51,7 @@ function factEntries(store, chat) {
         subject: row.subject, kind: row.kind, detail: row.text,
         fact: true, order: -1.5, id: 'fact-' + messageSignature({ mes: factKey(row) }),
         text: `[${row.kind}] ${row.subject} — ${row.text}`,
+        ...(row.source ? { range: [row.source.start, row.source.start + row.source.hashes.length - 1] } : {}),
     })).reverse();
 }
 

@@ -19,6 +19,7 @@
  *   scene-state.js     current-state block: rewritten after each batch, versioned for rollback
  *   semantic-recall.js optional VectHare summary ranking
  *   injection.js       budgeted memory block and setExtensionPrompt registration
+ *   witness.js         group chats: memory from what the speaker heard
  *   events.js          SillyTavern event handlers and slash commands
  *   notebook.js        active-bank Markdown editor and file exchange
  *   memory-db-ui.js    memory database viewer, bank export, legacy bank cleanup
@@ -45,6 +46,7 @@ import {
 } from './ghosting.js';
 import {
     checkAssembledPrompt,
+    chooseForSpeaker,
     measureInjection,
     updateInjection,
 } from './injection.js';
@@ -90,6 +92,7 @@ import {
     eventSource.on(event_types.CHAT_CHANGED, onChatChanged);
     eventSource.on(event_types.GENERATION_STARTED, onGenerationStarted);
     if (event_types.GENERATE_AFTER_DATA) eventSource.on(event_types.GENERATE_AFTER_DATA, checkAssembledPrompt);
+    if (event_types.WORLDINFO_ENTRIES_LOADED) eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, chooseForSpeaker);
     // GENERATION_STARTED runs before ST appends the outgoing user message.
     if (event_types.MESSAGE_SENT) eventSource.on(event_types.MESSAGE_SENT, () => {
         if (getSettings().keywordRecall || getSettings().compactRP) return measureInjection();
